@@ -1,3 +1,4 @@
+import type { RowDataPacket } from "mysql2/promise";
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { setupTestDb, getTestPool, teardownTestDb } from "./setup";
 import { buildApp } from "../src/app";
@@ -31,7 +32,7 @@ const env: Env = {
 
 const cookie = `${ADMIN_COOKIE}=${adminToken(env.adminSessionSecret)}`;
 
-type ProductRow = { id: number; stock: number };
+type ProductRow = RowDataPacket & { id: number; stock: number };
 
 async function insertOrder(productId: number, qty: number, productName: string, unitPrice: number): Promise<number> {
   const subtotal = unitPrice * qty;
@@ -79,14 +80,14 @@ describe("POST /api/admin/orders/:id/approve", () => {
     const body = (await res.json()) as { status: string };
     expect(body.status).toBe("paid");
 
-    const [[order]] = await pool.query<[{ status: string; paid_at: Date | null }[]]>(
+    const [[order]] = await pool.query<(RowDataPacket & { status: string; paid_at: Date | null })[]>(
       "SELECT status, paid_at FROM orders WHERE id = ?",
       [orderId]
     );
     expect(order!.status).toBe("paid");
     expect(order!.paid_at).not.toBeNull();
 
-    const [[after]] = await pool.query<[{ stock: number }[]]>(
+    const [[after]] = await pool.query<(RowDataPacket & { stock: number })[]>(
       "SELECT stock FROM products WHERE id = ?",
       [p.id]
     );
@@ -102,7 +103,7 @@ describe("POST /api/admin/orders/:id/approve", () => {
       method: "POST",
       headers: { cookie },
     });
-    const [[before]] = await pool.query<[{ stock: number }[]]>(
+    const [[before]] = await pool.query<(RowDataPacket & { stock: number })[]>(
       "SELECT stock FROM products WHERE id = ?",
       [p.id]
     );
@@ -115,7 +116,7 @@ describe("POST /api/admin/orders/:id/approve", () => {
     const body = (await res2.json()) as { error: string };
     expect(body.error).toBe("INVALID_STATE");
 
-    const [[after]] = await pool.query<[{ stock: number }[]]>(
+    const [[after]] = await pool.query<(RowDataPacket & { stock: number })[]>(
       "SELECT stock FROM products WHERE id = ?",
       [p.id]
     );
@@ -136,7 +137,7 @@ describe("POST /api/admin/orders/:id/approve", () => {
     const body = (await res.json()) as { error: string };
     expect(body.error).toBe("OUT_OF_STOCK");
 
-    const [[order]] = await pool.query<[{ status: string }[]]>(
+    const [[order]] = await pool.query<(RowDataPacket & { status: string })[]>(
       "SELECT status FROM orders WHERE id = ?",
       [orderId]
     );
@@ -202,5 +203,52 @@ describe("GET /api/admin/orders", () => {
       expect(typeof o.customerEmail).toBe("string");
       expect(typeof o.customerPhone).toBe("string");
     }
+  });
+});
+
+// ===== Tugas 1b: createdAt/paidAt ISO string =====
+
+describe("format tanggal createdAt/paidAt", () => {
+  const ISO_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+  test("setelah approve: paidAt ISO string di admin detail, admin list, dan halaman publik", async () => {
+    const app = buildApp({ pool, env });
+    const [products] = await pool.query<ProductRow[]>("SELECT id, stock FROM products LIMIT 1");
+    const orderId = await insertOrder(products[0]!.id, 1, "Kaos Test", 85000);
+
+    const before = (await (
+      await app.request(`/api/admin/orders/${orderId}`, { headers: { cookie } })
+    ).json()) as { createdAt: string; paidAt: string | null };
+    expect(before.createdAt).toMatch(ISO_REGEX);
+    expect(before.paidAt).toBeNull();
+
+    const approve = await app.request(`/api/admin/orders/${orderId}/approve`, {
+      method: "POST",
+      headers: { cookie },
+    });
+    expect(approve.status).toBe(200);
+
+    const detail = (await (
+      await app.request(`/api/admin/orders/${orderId}`, { headers: { cookie } })
+    ).json()) as { code: string; createdAt: string; paidAt: string | null };
+    expect(detail.createdAt).toBe(before.createdAt);
+    expect(detail.paidAt).toMatch(ISO_REGEX);
+    expect(new Date(detail.paidAt!).getTime()).toBeGreaterThanOrEqual(
+      new Date(detail.createdAt).getTime()
+    );
+
+    const list = (await (
+      await app.request("/api/admin/orders?status=paid", { headers: { cookie } })
+    ).json()) as { items: { id: number; createdAt: string; paidAt: string | null }[] };
+    const inList = list.items.find((o) => o.id === orderId);
+    expect(inList?.createdAt).toMatch(ISO_REGEX);
+    expect(inList?.paidAt).toBe(detail.paidAt);
+
+    const pub = (await (await app.request(`/api/orders/${detail.code}`)).json()) as {
+      status: string;
+      paidAt: string | null;
+    };
+    expect(pub.status).toBe("paid");
+    expect(pub.paidAt).toBe(detail.paidAt);
   });
 });

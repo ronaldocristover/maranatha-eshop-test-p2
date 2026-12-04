@@ -1,0 +1,214 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# push baru ke branch/PR yang sama membatalkan run lama
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: 1.4.5
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 2a. API: typecheck + unit test + integration test (MySQL nyata di :3308)
+  # ---------------------------------------------------------------------------
+  api:
+    name: API (typecheck, unit, integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mysql-test:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: maranatha_test
+        ports: ["3308:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval 3s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache dependency Bun
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependency
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck API (tsc --noEmit)
+        run: bun run typecheck
+
+      - name: Unit test
+        working-directory: apps/api
+        run: bun test ./tests/unit
+
+      - name: Integration test (MySQL)
+        working-directory: apps/api
+        run: bun test ./tests/*.test.ts
+
+  # ---------------------------------------------------------------------------
+  # 2a. Web: svelte-check
+  # ---------------------------------------------------------------------------
+  web:
+    name: Web (svelte-check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache dependency Bun
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependency
+        run: bun install --frozen-lockfile
+
+      - name: svelte-check
+        run: bun run --filter web check
+
+  # ---------------------------------------------------------------------------
+  # 2b. E2E Playwright: MySQL (service) + migrate/seed, api+web dinyalakan
+  #     oleh webServer di apps/web/playwright.config.ts
+  # ---------------------------------------------------------------------------
+  e2e:
+    name: E2E (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: maranatha
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval 3s --health-timeout 5s --health-retries 30
+    env:
+      DATABASE_URL: mysql://root:root@localhost:3306/maranatha
+      ADMIN_PASSWORD: admin123
+      ADMIN_SESSION_SECRET: ci-session-secret
+      SHIPPING_FLAT_FEE: "15000"
+      BANK_NAME: BCA
+      BANK_ACCOUNT_NUMBER: "1234567890"
+      BANK_ACCOUNT_HOLDER: PT Maranatha
+      S3_BUCKET: maranatha
+      S3_REGION: us-east-1
+      S3_ENDPOINT: http://localhost:9000
+      S3_ACCESS_KEY_ID: minioadmin
+      S3_SECRET_ACCESS_KEY: minioadmin
+      S3_PUBLIC_BASE_URL: http://localhost:9000/maranatha
+      API_INTERNAL_URL: http://localhost:8787
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache dependency Bun
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependency
+        run: bun install --frozen-lockfile
+
+      - name: Migrate + seed database
+        run: bun run db:migrate && bun run db:seed
+
+      - name: Cache browser Playwright
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install Chromium + dependency sistem
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        working-directory: apps/web
+        run: bunx playwright install --with-deps chromium
+
+      - name: Install dependency sistem Chromium (cache hit)
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        working-directory: apps/web
+        run: bunx playwright install-deps chromium
+
+      - name: Playwright test
+        working-directory: apps/web
+        run: bunx playwright test
+
+      - name: Upload laporan & trace Playwright (saat gagal)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # 2c. CD: build & push image Docker ke GHCR (hanya push ke main, setelah semua hijau)
+  # ---------------------------------------------------------------------------
+  docker:
+    name: Docker image (${{ matrix.app }}) -> GHCR
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [api, web, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        app: [api, web]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nama image (huruf kecil, wajib untuk GHCR)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/maranatha-${{ matrix.app }}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/${{ matrix.app }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}

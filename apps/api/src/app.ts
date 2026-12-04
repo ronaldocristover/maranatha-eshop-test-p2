@@ -7,8 +7,11 @@ import { orderRoutes } from "./routes/orders";
 import { adminOrderRoutes } from "./routes/admin-orders";
 import { adminProductRoutes, type AdminProductDeps } from "./routes/admin-products";
 import { requireAdmin } from "./lib/auth";
+import { createS3Presigner } from "./lib/s3";
 
-export function buildApp(deps: AdminProductDeps): Hono {
+export function buildApp(input: AppDeps & Partial<Pick<AdminProductDeps, "uploads">>): Hono {
+  // uploads opsional (test bisa inject mock); default: presigner S3/MinIO dari env
+  const deps: AdminProductDeps = { ...input, uploads: input.uploads ?? createS3Presigner(input.env) };
   const app = new Hono();
 
   app.get("/health", (c) => c.json({ ok: true }));

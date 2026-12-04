@@ -55,7 +55,8 @@ export function adminProductRoutes(deps: AdminProductDeps): Hono {
     if (d.price !== undefined) patch.price = d.price;
     if (d.stock !== undefined) patch.stock = d.stock;
     if (d.imageUrl !== undefined) patch.imageUrl = d.imageUrl;
-    if (d.isActive !== undefined) patch.isActive = d.isActive;
+    // isActive punya .default(true) di schema; hanya ubah jika client benar-benar mengirimnya
+    if (body.isActive !== undefined && d.isActive !== undefined) patch.isActive = d.isActive;
 
     await db.update(schema.products).set(patch).where(eq(schema.products.id, id));
     return c.json({ ok: true });

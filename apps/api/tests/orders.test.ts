@@ -1,4 +1,6 @@
-import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import type { RowDataPacket } from "mysql2/promise";
+import { describe, test, expect, beforeAll, afterAll, spyOn } from "bun:test";
+import * as orderCode from "../src/lib/order-code";
 import type { Pool } from "mysql2/promise";
 import { createPool } from "mysql2/promise";
 import { setupTestDb, getTestPool, teardownTestDb, resetToSeed } from "./setup";
@@ -31,7 +33,7 @@ const env: Env = {
   awsSecretAccessKey: "test",
 };
 
-type ProductRow = { id: number; name: string; price: number; stock: number; is_active: number };
+type ProductRow = RowDataPacket & { id: number; name: string; price: number; stock: number; is_active: number };
 
 async function getProducts(): Promise<ProductRow[]> {
   const [rows] = await pool.query<ProductRow[]>(
@@ -118,7 +120,7 @@ describe("POST /api/orders", () => {
       }),
     });
     expect(res.status).toBe(201);
-    const [rows] = await pool.query<{ member_id: number | null }[]>(
+    const [rows] = await pool.query<(RowDataPacket & { member_id: number | null })[]>(
       "SELECT member_id FROM orders ORDER BY id DESC LIMIT 1"
     );
     expect(rows[0]!.member_id).toBe(demoId);
@@ -196,5 +198,165 @@ describe("POST /api/orders", () => {
     const app = buildApp({ pool, env });
     const res = await app.request("/api/orders/ORD-UNKNOWNX");
     expect(res.status).toBe(404);
+  });
+});
+
+// ===== Tugas 1b: celah integration test =====
+
+const ISO_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+async function postOrder(app: ReturnType<typeof buildApp>, items: unknown, cookie?: string) {
+  return app.request("/api/orders", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify({ ...validCustomer, items }),
+  });
+}
+
+async function countOrders(): Promise<number> {
+  const [[row]] = await pool.query<(RowDataPacket & { n: number })[]>("SELECT COUNT(*) AS n FROM orders");
+  return Number(row!.n);
+}
+
+describe("POST /api/orders — kode order unik (retry ER_DUP_ENTRY)", () => {
+  const DUP_CODE = "ORD-DUPDUP22";
+
+  async function insertOrderWithCode(code: string) {
+    await pool.query(
+      "INSERT INTO orders (code, customer_name, customer_email, customer_phone, shipping_address, subtotal, shipping_fee, total, status) VALUES (?, 'Lama', 'lama@x.co', '08123', 'Jl Lama 1', 1, 0, 1, 'pending')",
+      [code]
+    );
+  }
+
+  test("kode tabrakan sekali -> retry dengan kode baru -> 201", async () => {
+    await resetToSeed();
+    await insertOrderWithCode(DUP_CODE);
+    const spy = spyOn(orderCode, "generateOrderCode")
+      .mockReturnValueOnce(DUP_CODE)
+      .mockReturnValueOnce("ORD-BARU2345");
+    try {
+      const app = buildApp({ pool, env });
+      const products = await getProducts();
+      const res = await postOrder(app, [{ productId: products[0]!.id, qty: 1 }]);
+      expect(res.status).toBe(201);
+      expect(((await res.json()) as { code: string }).code).toBe("ORD-BARU2345");
+      expect(spy).toHaveBeenCalledTimes(2);
+      // order lama tidak tertimpa, order baru tersimpan dengan item-nya
+      const [rows] = await pool.query<(RowDataPacket & { code: string; items: number })[]>(
+        "SELECT o.code, COUNT(i.id) AS items FROM orders o LEFT JOIN order_items i ON i.order_id = o.id GROUP BY o.id ORDER BY o.id"
+      );
+      expect(rows.map((r) => [r.code, Number(r.items)])).toEqual([
+        [DUP_CODE, 0],
+        ["ORD-BARU2345", 1],
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("tabrakan 3x berturut-turut -> gagal 500, tidak ada order baru", async () => {
+    await resetToSeed();
+    await insertOrderWithCode(DUP_CODE);
+    const spy = spyOn(orderCode, "generateOrderCode").mockReturnValue(DUP_CODE);
+    try {
+      const app = buildApp({ pool, env });
+      const products = await getProducts();
+      const before = await countOrders();
+      const res = await postOrder(app, [{ productId: products[0]!.id, qty: 1 }]);
+      expect(res.status).toBe(500);
+      expect(spy).toHaveBeenCalledTimes(3);
+      expect(await countOrders()).toBe(before);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe("POST /api/orders — memberId", () => {
+  async function memberIdOf(code: string) {
+    const [[row]] = await pool.query<(RowDataPacket & { member_id: number | null })[]>(
+      "SELECT member_id FROM orders WHERE code = ?",
+      [code]
+    );
+    return row!.member_id;
+  }
+
+  test("order member login -> memberId tersimpan", async () => {
+    const demoId = await resetToSeed();
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+    const res = await postOrder(
+      app,
+      [{ productId: products[0]!.id, qty: 1 }],
+      `${MEMBER_COOKIE}=${memberToken(env.adminSessionSecret, demoId)}`
+    );
+    expect(res.status).toBe(201);
+    const { code } = (await res.json()) as { code: string };
+    expect(await memberIdOf(code)).toBe(demoId);
+  });
+
+  test("order guest (tanpa cookie) -> memberId null", async () => {
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+    const res = await postOrder(app, [{ productId: products[0]!.id, qty: 1 }]);
+    expect(res.status).toBe(201);
+    const { code } = (await res.json()) as { code: string };
+    expect(await memberIdOf(code)).toBeNull();
+  });
+
+  test("cookie member palsu -> diperlakukan sebagai guest (memberId null)", async () => {
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+    const res = await postOrder(app, [{ productId: products[0]!.id, qty: 1 }], `${MEMBER_COOKIE}=palsu`);
+    expect(res.status).toBe(201);
+    const { code } = (await res.json()) as { code: string };
+    expect(await memberIdOf(code)).toBeNull();
+  });
+});
+
+describe("POST /api/orders — edge validasi", () => {
+  test("qty 99 diterima (stok cukup)", async () => {
+    await resetToSeed();
+    const products = await getProducts();
+    const p = products[0]!;
+    await pool.query("UPDATE products SET stock = 100 WHERE id = ?", [p.id]);
+    const app = buildApp({ pool, env });
+    const res = await postOrder(app, [{ productId: p.id, qty: 99 }]);
+    expect(res.status).toBe(201);
+    await pool.query("UPDATE products SET stock = ? WHERE id = ?", [p.stock, p.id]);
+  });
+
+  test("qty 100 ditolak -> 400 VALIDATION", async () => {
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+    const res = await postOrder(app, [{ productId: products[0]!.id, qty: 100 }]);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "VALIDATION" });
+  });
+
+  test.each([0, -1])("productId %d -> 400 VALIDATION", async (productId) => {
+    const app = buildApp({ pool, env });
+    const before = await countOrders();
+    const res = await postOrder(app, [{ productId, qty: 1 }]);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "VALIDATION" });
+    expect(await countOrders()).toBe(before);
+  });
+});
+
+describe("GET /api/orders/:code — format tanggal", () => {
+  test("createdAt ISO string, paidAt null untuk order pending", async () => {
+    const app = buildApp({ pool, env });
+    const products = await getProducts();
+    const res = await postOrder(app, [{ productId: products[0]!.id, qty: 1 }]);
+    const { code } = (await res.json()) as { code: string };
+
+    const order = (await (await app.request(`/api/orders/${code}`)).json()) as {
+      createdAt: string;
+      paidAt: string | null;
+    };
+    expect(order.createdAt).toMatch(ISO_REGEX);
+    expect(new Date(order.createdAt).toISOString()).toBe(order.createdAt);
+    expect(order.paidAt).toBeNull();
   });
 });

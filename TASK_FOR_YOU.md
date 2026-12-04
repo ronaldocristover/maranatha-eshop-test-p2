@@ -34,12 +34,12 @@ Piramida testing: banyak **unit test** (cepat, isolasi penuh), sedang **integrat
 
 Target: kode yang **tidak butuh database**. Saat ini semuanya belum punya test unit:
 
-- [ ] `src/lib/order-code.ts` — format `ORD-` + 8 karakter, tanpa `I/O/0/1`, deterministik-nya tidak bisa diuji (pakai `crypto`), jadi uji bentuk & alphabet via regex + loop banyak sampel
-- [ ] `src/lib/auth.ts` — `adminToken` stabil untuk secret sama, beda untuk secret beda; `adminPasswordMatches` benar/salah, resisten terhadap length mismatch
-- [ ] `src/lib/member-session.ts` — `memberToken(secret, id)` konsisten; `memberIdFromCookie` mengembalikan id yang benar / `null` untuk cookie salah
-- [ ] `src/lib/s3.ts` — `createS3Presigner` via mock/manual: tolak content-type bukan gambar (`INVALID_CONTENT_TYPE`), key berbentuk `products/<uuid>-<nama>`
-- [ ] `src/env.ts` — env lengkap → objek `Env` valid; ada yang hilang → throw `env <KEY> is required`
-- [ ] `packages/shared` — `createOrderSchema`: email invalid, qty > 99, address < 10 karakter, field harga dari client ikut di-strip
+- [x] `src/lib/order-code.ts` — format `ORD-` + 8 karakter, tanpa `I/O/0/1`, deterministik-nya tidak bisa diuji (pakai `crypto`), jadi uji bentuk & alphabet via regex + loop banyak sampel
+- [x] `src/lib/auth.ts` — `adminToken` stabil untuk secret sama, beda untuk secret beda; `adminPasswordMatches` benar/salah, resisten terhadap length mismatch
+- [x] `src/lib/member-session.ts` — `memberToken(secret, id)` konsisten; `memberIdFromCookie` mengembalikan id yang benar / `null` untuk cookie salah
+- [x] `src/lib/s3.ts` — `createS3Presigner` via mock/manual: tolak content-type bukan gambar (`INVALID_CONTENT_TYPE`), key berbentuk `products/<uuid>-<nama>`
+- [x] `src/env.ts` — env lengkap → objek `Env` valid; ada yang hilang → throw `env <KEY> is required`
+- [x] `packages/shared` — `createOrderSchema`: email invalid, qty > 99, address < 10 karakter, field harga dari client ikut di-strip
 
 Konvensi: satu file per modul (`tests/unit/order-code.test.ts`, dst.), tidak boleh menyentuh DB atau jaringan; jangan impor `src/index.ts` (butuh env).
 
@@ -47,11 +47,11 @@ Konvensi: satu file per modul (`tests/unit/order-code.test.ts`, dst.), tidak bol
 
 Sudah ada 8 file (~42 test) yang memakai MySQL nyata di port `3308` via `tests/setup.ts` (`setupTestDb`, `resetToSeed`, `teardownTestDb`). Lengkapi celahnya:
 
-- [ ] `orders.ts`: kode order unik — collisi → retry (sulit dipicu alami; uji jalur `ER_DUP_ENTRY` dengan insert manual kode duplikat lalu assert retry path lewat generasi kode, atau extract helper agar bisa diuji)
-- [ ] `orders.ts`: order dari member login → `memberId` tersimpan; order guest → `memberId` null
-- [ ] `admin-products.ts`: update produk → tampil di list publik dengan nilai baru; arsip → hilang dari publik (sebagian sudah ada, pastikan menyeluruh)
-- [ ] Edge: qty `99` diterima, `100` ditolak; `productId` negatif/nol → `VALIDATION`
-- [ ] Kasus `createdAt`/`paidAt` ISO string di response
+- [x] `orders.ts`: kode order unik — collisi → retry (sulit dipicu alami; uji jalur `ER_DUP_ENTRY` dengan insert manual kode duplikat lalu assert retry path lewat generasi kode, atau extract helper agar bisa diuji)
+- [x] `orders.ts`: order dari member login → `memberId` tersimpan; order guest → `memberId` null
+- [x] `admin-products.ts`: update produk → tampil di list publik dengan nilai baru; arsip → hilang dari publik (sebagian sudah ada, pastikan menyeluruh)
+- [x] Edge: qty `99` diterima, `100` ditolak; `productId` negatif/nol → `VALIDATION`
+- [x] Kasus `createdAt`/`paidAt` ISO string di response
 
 Aturan main: **tetap pakai pola yang ada** — `buildApp({ pool, env, uploads })` + `app.request(...)`, `resetToSeed()` untuk isolasi, token dipalsukan via `adminToken`/`memberToken` + konstanta cookie. Jangan buat pola kedua.
 
@@ -59,8 +59,8 @@ Aturan main: **tetap pakai pola yang ada** — `buildApp({ pool, env, uploads })
 
 Web belum punya test. Buat dengan **Playwright**:
 
-- [ ] `bunx playwright install` + `apps/web/playwright.config.ts` (`webServer`: jalankan `bun run dev`, baseURL `http://localhost:5173`)
-- [ ] `apps/web/e2e/` — skenario minimal (klik, tidak assert internal):
+- [x] `bunx playwright install` + `apps/web/playwright.config.ts` (`webServer`: jalankan `bun run dev`, baseURL `http://localhost:5173`)
+- [x] `apps/web/e2e/` — skenario minimal (klik, tidak assert internal):
   - home & halaman produk menampilkan kartu produk (SSR)
   - tambah ke cart → badge bertambah → qty tersimpan setelah reload (localStorage)
   - checkout order → redirect ke `/order/:code` → status `pending` + instruksi transfer
@@ -71,10 +71,10 @@ Playwright butuh api+web+mysql jalan; di CI nanti dinyalakan sebagai service (li
 
 ### 1d. Definisi selesai
 
-- [ ] `cd apps/api && bun test` hijau (unit + integration)
-- [ ] `bunx playwright test` hijau di `apps/web`
-- [ ] `bun run check --filter web` (svelte-check) tanpa error
-- [ ] Waktu total suite unit+integration < 30 detik (kalau lambat, kurangi `resetToSeed` yang dipanggil berlebihan)
+- [x] `cd apps/api && bun test` hijau (unit + integration)
+- [x] `bunx playwright test` hijau di `apps/web`
+- [x] `bun run check --filter web` (svelte-check) tanpa error
+- [x] Waktu total suite unit+integration < 30 detik (kalau lambat, kurangi `resetToSeed` yang dipanggil berlebihan)
 
 ---
 
@@ -102,20 +102,20 @@ jobs:
       - run: cd apps/api && bun test
 ```
 
-- [ ] Tambahkan step typecheck: `bunx tsc --noEmit -p apps/api` (belum ada script-nya — tambahkan `typecheck` di `apps/api/package.json` dan root)
-- [ ] Job yang sama juga jalankan `bun run check --filter web` (svelte-check) atau pisah job `web`
-- [ ] Cache: `actions/setup-bun` + cache `~/.bun/install/cache`
+- [x] Tambahkan step typecheck: `bunx tsc --noEmit -p apps/api` (belum ada script-nya — tambahkan `typecheck` di `apps/api/package.json` dan root)
+- [x] Job yang sama juga jalankan `bun run check --filter web` (svelte-check) atau pisah job `web`
+- [x] Cache: `actions/setup-bun` + cache `~/.bun/install/cache`
 
 ### 2b. E2E Playwright (job terpisah)
 
-- [ ] Job `e2e`: nyalakan mysql (service), jalankan `bun run db:migrate && db:seed`, jalankan `bun run dev` di background (atau pakai `webServer` config Playwright), `bunx playwright test`
-- [ ] Upload artifact screenshot/trace saat gagal (`actions/upload-artifact`, `if: failure()`)
+- [x] Job `e2e`: nyalakan mysql (service), jalankan `bun run db:migrate && db:seed`, jalankan `bun run dev` di background (atau pakai `webServer` config Playwright), `bunx playwright test`
+- [x] Upload artifact screenshot/trace saat gagal (`actions/upload-artifact`, `if: failure()`)
 
 ### 2c. CD (opsional, tingkat lanjut)
 
-- [ ] Build & push image Docker ke GHCR saat push ke `main`: build `apps/api/Dockerfile` dan `apps/web/Dockerfile` (tag: `sha` + `latest`)
-- [ ] (Jika ada server) deploy via SSH atau dokumentasikan `docker compose --profile deploy up -d` sebagai langkah manual
-- [ ] Badge status CI di README
+- [x] Build & push image Docker ke GHCR saat push ke `main`: build `apps/api/Dockerfile` dan `apps/web/Dockerfile` (tag: `sha` + `latest`)
+- [x] (Jika ada server) deploy via SSH atau dokumentasikan `docker compose --profile deploy up -d` sebagai langkah manual
+- [x] Badge status CI di README
 
 ### Definisi selesai
 

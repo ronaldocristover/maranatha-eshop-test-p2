@@ -92,8 +92,10 @@ export function orderRoutes(deps: AppDeps): Hono {
           .limit(1);
         return c.json({ code: row?.code }, 201);
       } catch (e) {
-        const msg = String(e);
-        if (msg.includes("ER_DUP_ENTRY") && attempt < 2) continue; // kode tabrakan, coba lagi
+        // drizzle membungkus error mysql2 (DrizzleQueryError); kode aslinya ada di `cause`
+        const err = e as { code?: string; cause?: { code?: string } };
+        const isDup = err?.code === "ER_DUP_ENTRY" || err?.cause?.code === "ER_DUP_ENTRY";
+        if (isDup && attempt < 2) continue; // kode tabrakan, coba lagi
         throw e;
       }
     }
